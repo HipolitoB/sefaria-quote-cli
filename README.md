@@ -1,21 +1,19 @@
-# Sefaria Quote CLI + Linguae Universale
+# sefaria-quote-cli
 
-Zero-dependency Python CLI that fetches random or referenced Jewish texts (Hebrew + English translation) from the Sefaria public API and optionally translates the English passage into ~100 target languages via **Linguae Universale** fuzzy search + Google Translate.
+## About
 
-## Usage
-```powershell
-# Random quote (Hebrew + English)
-python sefaria_quote.py
+`sefaria-quote-cli` is a lightweight Python CLI client that queries the public Sefaria REST API for Hebrew and English classical passages, strips HTML cleanly, and includes a fuzzy multilingual translator.
 
-# Specific reference translated with fuzzy language lookup
-python sefaria_quote.py --ref "Pirkei Avot 1:14" --lang japnese
+## Features
 
-# Interactive Linguae Universale terminal selector
-python sefaria_quote.py --interactive-lang
+- **Sefaria API Integration:** Fetches passages with automatic `/api/v3/texts` English fallback and HTML sanitization.
+- **Fuzzy Multilingual Matching:** Maps text queries across ~100 languages offline.
+- **Automated Tests:** Covered by 5 unit tests in `tests/test_sefaria_cli.py` and GitHub Actions CI.
 
-# Hide English output (Hebrew + target translation only)
-python sefaria_quote.py --no-english --lang castellano
+## How to Use
 
-# Run offline unit tests
+### Run Tests
+
+```bash
 python -m unittest discover -s tests -v
 ```
