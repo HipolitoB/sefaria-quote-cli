@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import argparse
+from datetime import date
 import html
 import json
+from pathlib import Path
 import re
 import ssl
 import subprocess
@@ -18,6 +20,9 @@ from linguae_universale import interactive_select_language, resolve_language
 SEFARIA_RANDOM_URL = "https://www.sefaria.org/api/texts/random"
 SEFARIA_V3_TEXT_URL = "https://www.sefaria.org/api/v3/texts/{ref}?version=english"
 SEFARIA_V1_TEXT_URL = "https://www.sefaria.org/api/texts/{ref}"
+SEFARIA_CALENDARS_URL = "https://www.sefaria.org/api/calendars?diaspora={diaspora}"
+DEFAULT_DAILY_ITEMS = ("Daf Yomi", "Parashat Hashavua", "Daily Mishnah", "Daily Rambam")
+NIKKUD_RE = re.compile(r"[\u0591-\u05C7]")
 GOOGLE_TRANSLATE_URL = (
     "https://translate.googleapis.com/translate_a/single"
     "?client=gtx&sl=en&tl={tl}&dt=t&q={q}"
@@ -41,6 +46,16 @@ def strip_html(text: str) -> str:
     """Remove HTML tags and unescape entities from Sefaria text snippets."""
     cleaned = re.sub(r"<[^>]+>", "", text)
     return html.unescape(cleaned).strip()
+
+
+def strip_nikkud(text: str) -> str:
+    """Remove Hebrew cantillation and vowel marks (nikkud) for clean LingQ study."""
+    return NIKKUD_RE.sub("", text)
+
+
+def _slugify(text: str) -> str:
+    slug = re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")
+    return slug or "daily-item"
 
 
 def flatten_text(value: object) -> str:
@@ -133,7 +148,150 @@ def translate_text_google(text: str, target_code: str) -> str:
     raise ValueError("Unexpected response from Google Translate API")
 
 
+def fetch_daily_calendars(
+    diaspora: bool = True,
+    items: list[str] | None = None,
+    include_english: bool = True,
+) -> dict:
+    """Fetch Sefaria daily learning schedule (Daf Yomi, Parasha, Mishnah, Rambam) and texts."""
+    url = SEFARIA_CALENDARS_URL.format(diaspora=1 if diaspora else 0)
+    payload = fetch_json(url)
+    if not isinstance(payload, dict):
+        raise ValueError("Unexpected response from Sefaria calendars API")
+
+    wanted = [item.strip().lower() for item in (items or list(DEFAULT_DAILY_ITEMS)) if item.strip()]
+    entries: list[dict] = []
+
+    for cal_item in payload.get("calendar_items", []):
+        if not isinstance(cal_item, dict):
+            continue
+        title_obj = cal_item.get("title") or {}
+        title_en = str(title_obj.get("en") or "").strip()
+        title_lower = title_en.lower()
+        if wanted and not any(w == title_lower or w in title_lower for w in wanted):
+            continue
+
+        display_obj = cal_item.get("displayValue") or {}
+        display_en = str(display_obj.get("en") or "").strip()
+        display_he = str(display_obj.get("he") or "").strip()
+        ref = str(cal_item.get("ref") or display_en).strip()
+        fallback_url = f"https://www.sefaria.org/{str(cal_item.get('url', '')).lstrip('/')}"
+
+        quote = fetch_quote(ref=ref, include_english=include_english) if ref else {"ref": title_en, "en": "", "he": "", "url": fallback_url}
+        entries.append(
+            {
+                "title": title_en or "Daily Study",
+                "ref": quote["ref"] or ref,
+                "display_en": display_en or ref,
+                "display_he": display_he,
+                "he": quote["he"],
+                "en": quote["en"],
+                "url": quote["url"] or fallback_url,
+            }
+        )
+
+    return {
+        "date": str(payload.get("date") or date.today().isoformat()),
+        "diaspora": diaspora,
+        "entries": entries,
+    }
+
+
+def export_daily_bundle(
+    bundle: dict,
+    out_dir: str | Path,
+    strip_nikkud_flag: bool = False,
+) -> list[Path]:
+    """Export daily Sefaria readings as LingQ-ready .txt files and a bilingual .md digest."""
+    target_dir = Path(out_dir)
+    target_dir.mkdir(parents=True, exist_ok=True)
+    day_str = str(bundle.get("date") or date.today().isoformat())
+    mode_label = "Diaspora" if bundle.get("diaspora", True) else "Israel"
+    written: list[Path] = []
+
+    md_lines = [
+        f"# Sefaria Daily Learning ({day_str} · {mode_label})",
+        "",
+    ]
+
+    for entry in bundle.get("entries", []):
+        title = str(entry.get("title") or "Daily Study")
+        ref = str(entry.get("ref") or title)
+        he_text = str(entry.get("he") or "").strip()
+        if strip_nikkud_flag and he_text:
+            he_text = strip_nikkud(he_text)
+        en_text = str(entry.get("en") or "").strip()
+        url = str(entry.get("url") or "")
+
+        txt_path = target_dir / f"{day_str}-{_slugify(title)}.txt"
+        txt_body = he_text if he_text else en_text
+        txt_path.write_text(f"{title} — {ref}\n\n{txt_body}\n", encoding="utf-8")
+        written.append(txt_path)
+
+        md_lines.extend([f"## {title} — {ref}", ""])
+        if he_text:
+            md_lines.extend(["**Hebrew**", "", he_text, ""])
+        if en_text:
+            md_lines.extend(["**English**", "", en_text, ""])
+        if url:
+            md_lines.extend([f"Source: {url}", ""])
+
+    md_path = target_dir / f"{day_str}-daily-study.md"
+    md_path.write_text("\n".join(md_lines).rstrip() + "\n", encoding="utf-8")
+    written.append(md_path)
+    return written
+
+
+def parse_daily_args(argv: list[str]) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        prog="sefaria_quote.py daily",
+        description="Fetch Sefaria daily learning schedule (Daf Yomi, Parasha, Mishnah, Rambam).",
+    )
+    loc_group = parser.add_mutually_exclusive_group()
+    loc_group.add_argument(
+        "--diaspora",
+        dest="diaspora",
+        action="store_true",
+        default=True,
+        help="Use Diaspora Torah reading schedule (default)",
+    )
+    loc_group.add_argument(
+        "--israel",
+        dest="diaspora",
+        action="store_false",
+        help="Use Israel Torah reading schedule",
+    )
+    parser.add_argument(
+        "--items",
+        nargs="+",
+        help="Optional calendar item names to include (e.g. 'Daf Yomi' 'Parashat Hashavua')",
+    )
+    parser.add_argument(
+        "--strip-nikkud",
+        action="store_true",
+        help="Strip Hebrew vowel/cantillation marks (nikkud) from output and .txt exports",
+    )
+    parser.add_argument(
+        "--out-dir",
+        help="Export LingQ-ready .txt files and a bilingual .md digest to this directory",
+    )
+    parser.add_argument(
+        "--no-english",
+        dest="english",
+        action="store_false",
+        default=True,
+        help="Skip fetching English translations",
+    )
+    args = parser.parse_args(argv)
+    args.command = "daily"
+    return args
+
+
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    raw_argv = list(sys.argv[1:] if argv is None else argv)
+    if raw_argv and raw_argv[0] == "daily":
+        return parse_daily_args(raw_argv[1:])
+
     parser = argparse.ArgumentParser(
         description="Fetch Hebrew & English quotes from Sefaria with Linguae Universale translation."
     )
@@ -160,11 +318,38 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         action="store_true",
         help="Launch Linguae Universale interactive terminal language search",
     )
-    return parser.parse_args(argv)
+    args = parser.parse_args(raw_argv)
+    args.command = "quote"
+    return args
+
+
+def run_daily(args: argparse.Namespace) -> None:
+    bundle = fetch_daily_calendars(
+        diaspora=args.diaspora,
+        items=args.items,
+        include_english=args.english,
+    )
+    mode_label = "Diaspora" if bundle["diaspora"] else "Israel"
+    print(f"=== Sefaria Daily Study ({bundle['date']} · {mode_label}) ===")
+    for entry in bundle["entries"]:
+        he_text = strip_nikkud(entry["he"]) if (args.strip_nikkud and entry["he"]) else entry["he"]
+        print(f"\n[{entry['title']}] {entry['ref']}")
+        if he_text:
+            print(f"HE: {he_text}")
+        if args.english and entry["en"]:
+            print(f"EN: {entry['en']}")
+        print(f"Source: {entry['url']}")
+
+    if args.out_dir:
+        written = export_daily_bundle(bundle, args.out_dir, strip_nikkud_flag=args.strip_nikkud)
+        print(f"\nExported {len(written)} file(s) to {Path(args.out_dir).resolve()}")
 
 
 def main(argv: list[str] | None = None) -> None:
     args = parse_args(argv)
+    if getattr(args, "command", "quote") == "daily":
+        run_daily(args)
+        return
     target_lang = None
 
     if args.interactive_lang:
