@@ -1,5 +1,7 @@
 # sefaria-quote-cli
 
+[![CI](https://github.com/HipolitoB/sefaria-quote-cli/actions/workflows/ci.yml/badge.svg)](https://github.com/HipolitoB/sefaria-quote-cli/actions/workflows/ci.yml)
+
 ## About
 
 `sefaria-quote-cli` is a lightweight Python CLI client that queries the public Sefaria REST API for Hebrew and English classical passages, strips HTML cleanly, and includes a fuzzy multilingual translator.
