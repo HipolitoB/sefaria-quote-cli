@@ -19,3 +19,13 @@
 ```bash
 python -m unittest discover -s tests -v
 ```
+
+## Example Output
+
+```text
+$ python sefaria_quote.py --ref "Pirkei Avot 1:14"
+[Pirkei Avot 1:14]
+He [also] used to say: If I am not for myself, who is for me?
+But if I am for my own self [only], what am I? And if not now, when?
+Source: https://www.sefaria.org/
+```
